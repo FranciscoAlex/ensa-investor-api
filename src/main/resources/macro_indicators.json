@@ -1,0 +1,13 @@
+{
+  "eyebrow": "ECONOMIA",
+  "title": "Indicadores Macroeconómicos",
+  "subtitle": "Principais indicadores macroeconómicos de Angola relevantes para o contexto de investimento.",
+  "source": "Fonte: BNA / INE",
+  "updatedAt": "2026-06-03",
+  "indicators": [
+    { "id": "pib", "label": "Produto Interno Bruto (PIB)", "value": "4,1", "unit": "%", "change": "+0.7 p.p.", "trend": "up", "period": "2024", "iconKey": "pib", "accentColor": "#164993", "active": true },
+    { "id": "inflacao", "label": "Taxa de Inflação", "value": "22,3", "unit": "%", "change": "-1.4 p.p.", "trend": "down", "period": "2024", "iconKey": "inflacao", "accentColor": "#e63c2e", "active": true },
+    { "id": "juro", "label": "Taxa de Juro (BNA)", "value": "19,50", "unit": "%", "change": "0.00 p.p.", "trend": "neutral", "period": "2024", "iconKey": "juro", "accentColor": "#6366f1", "active": true },
+    { "id": "cambio", "label": "Taxa de Câmbio (USD/AOA)", "value": "828,45", "unit": "AOA", "change": "+0.45%", "trend": "up", "period": "2024", "iconKey": "cambio", "accentColor": "#10b981", "active": true }
+  ]
+}

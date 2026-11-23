@@ -1,0 +1,13 @@
+{
+  "categories": [
+    { "id": "comunicado-ao-mercado", "name": "Comunicado ao Mercado", "featured": true },
+    { "id": "financas", "name": "Finanças", "featured": false },
+    { "id": "resultados", "name": "Resultados", "featured": false },
+    { "id": "corporativo", "name": "Corporativo", "featured": false },
+    { "id": "operacional", "name": "Operacional", "featured": false },
+    { "id": "estrategia", "name": "Estratégia", "featured": false },
+    { "id": "governanca", "name": "Governança", "featured": false },
+    { "id": "outro", "name": "Outro", "featured": false }
+  ],
+  "updatedAt": ""
+}

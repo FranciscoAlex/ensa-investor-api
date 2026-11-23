@@ -11,7 +11,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.util.List;
 
 @RestController
-@RequestMapping("/api/investor-content/investor-documents")
+@RequestMapping("/api/v1/investor-content/investor-documents")
 @RequiredArgsConstructor
 @CrossOrigin(origins = "*", maxAge = 3600)
 public class InvestorDocumentController {

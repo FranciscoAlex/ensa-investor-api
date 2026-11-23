@@ -15,6 +15,8 @@ public class CardVisualsDTO {
 
     private String updatedAt;
     private boolean showMarketTicker;
+    private Boolean minhaCarteiraVisible;   // CT "Minha Carteira" switch; null = visible
+    private String pensionFundSort;         // CT Relatórios → Fundo de Pensões: "alpha" = A–Z within each year; null = upload order
     private List<CardVisualDTO> cards;
 
     @Data

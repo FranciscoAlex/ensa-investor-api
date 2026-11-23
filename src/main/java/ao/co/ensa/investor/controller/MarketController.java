@@ -9,6 +9,8 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.Map;
+
 @RestController
 @RequestMapping("/api/v1/market")
 @RequiredArgsConstructor
@@ -25,5 +27,14 @@ public class MarketController {
     public ResponseEntity<Object> getBodivaTradeData() {
         Object data = marketService.fetchBodivaTradeData();
         return ResponseEntity.ok(data);
+    }
+
+    @GetMapping("/live-indicators")
+    @Operation(
+        summary = "Get live exchange rates for the market ticker",
+        description = "USD/AOA and EUR/AOA from the BNA reference rate (ExchangeRate-API as backup), with the daily change. Cached server-side for 10 minutes."
+    )
+    public ResponseEntity<Map<String, Object>> getLiveIndicators() {
+        return ResponseEntity.ok(marketService.fetchLiveIndicators());
     }
 }
