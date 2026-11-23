@@ -41,19 +41,21 @@ public class SecurityConfig {
             .exceptionHandling(ex -> ex.authenticationEntryPoint(authEntryPoint))
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
-                // ---- Public endpoints ----
+                // ---- Never served: database backups live under the uploads folder ----
+                .requestMatchers("/uploads/backups", "/uploads/backups/**").denyAll()
+                // ---- Public endpoints (read-only) ----
                 .requestMatchers("/", "/ping").permitAll()
                 .requestMatchers("/api/v1/auth/**").permitAll()
-                .requestMatchers("/api/v1/static-data/**").permitAll()
-                .requestMatchers(HttpMethod.POST, "/api/v1/investor-content/cache/evict").hasRole("ADMIN")
-                .requestMatchers("/api/v1/investor-content/**").permitAll()
-                .requestMatchers("/api/v1/market/**").permitAll()
-                .requestMatchers("/uploads/**").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/v1/static-data/**", "/api/v1/investor-content/**",
+                        "/api/v1/market/**", "/uploads/**").permitAll()
+                .requestMatchers(HttpMethod.HEAD, "/api/v1/static-data/**", "/api/v1/investor-content/**",
+                        "/api/v1/market/**", "/uploads/**").permitAll()
                 .requestMatchers("/actuator/health").permitAll()
                 .requestMatchers("/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                .requestMatchers("/api/v1/admin/backups/**").permitAll()
                 // ---- Protected endpoints ----
+                // Content changes (create/update/delete/upload), cache eviction and backups: admin panel only
+                .requestMatchers("/api/v1/investor-content/**", "/api/v1/static-data/**").hasRole("ADMIN")
                 .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
                 .requestMatchers("/api/v1/investor/**").hasAnyRole("INVESTOR", "ADMIN")
                 .anyRequest().authenticated()

@@ -1,5 +1,6 @@
 package ao.co.ensa.investor.service;
 
+import ao.co.ensa.investor.exception.BadRequestException;
 import ao.co.ensa.investor.exception.ResourceNotFoundException;
 import ao.co.ensa.investor.model.dto.*;
 import ao.co.ensa.investor.model.entity.*;
@@ -55,6 +56,7 @@ public class InvestorContentService {
     private final InvestorRelationsRepository investorRelationsRepository;
     private final ExternalAuditorRepository externalAuditorRepository;
     private final InvestorDocumentRepository investorDocumentRepository;
+    private final NewsletterRepository newsletterRepository;
 
     @Value("${app.upload.dir:./uploads}")
     private String uploadDir;
@@ -64,7 +66,7 @@ public class InvestorContentService {
 
     private static final List<String> IMAGE_EXTENSIONS = List.of(".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp",
             ".svg");
-    private static final List<String> DOCUMENT_EXTENSIONS = List.of(".pdf", ".doc", ".docx");
+    private static final List<String> DOCUMENT_EXTENSIONS = List.of(".pdf", ".doc", ".docx", ".xlsx", ".xls");
     private static final long MAX_IMAGE_SIZE_BYTES = 120L * 1024 * 1024; // 120 MB
     private static final long MAX_DOCUMENT_SIZE_BYTES = 120L * 1024 * 1024; // 120 MB
 
@@ -214,6 +216,139 @@ public class InvestorContentService {
         }
     }
 
+    private static final int MAX_RESIZE_WIDTH = 2400;
+
+    /**
+     * Returns a downscaled version of an uploaded image so small UI surfaces
+     * (member cards, thumbnails) don't have to download the full-resolution
+     * original. Results are cached on disk under uploads/_cache/w{width}/.
+     * Degrades gracefully: if anything goes wrong (unsupported format, decode
+     * failure, source smaller than the target) the original bytes are returned.
+     */
+    public byte[] getResizedImage(String relativePath, int requestedWidth) {
+        Path source = null;
+        try {
+            if (relativePath == null || relativePath.contains("..")) {
+                throw new IllegalArgumentException("Invalid path");
+            }
+            String clean = relativePath.replaceFirst("^/+", "");
+            int width = Math.max(16, Math.min(MAX_RESIZE_WIDTH, requestedWidth));
+
+            Path root = Paths.get(uploadDir).toAbsolutePath().normalize();
+            source = root.resolve(clean).normalize();
+            if (!source.startsWith(root) || !Files.exists(source)) {
+                throw new java.io.FileNotFoundException(clean);
+            }
+
+            String ext = safeExtension(clean).replace(".", "").toLowerCase(Locale.ROOT);
+            boolean resizable = ext.equals("jpg") || ext.equals("jpeg") || ext.equals("png");
+            if (!resizable) {
+                return Files.readAllBytes(source);
+            }
+
+            Path cache = root.resolve("_cache").resolve("w" + width).resolve(clean).normalize();
+            if (Files.exists(cache)
+                    && Files.getLastModifiedTime(cache).toMillis() >= Files.getLastModifiedTime(source).toMillis()) {
+                return Files.readAllBytes(cache);
+            }
+
+            java.awt.image.BufferedImage src = javax.imageio.ImageIO.read(source.toFile());
+            if (src == null) {
+                return Files.readAllBytes(source); // format not decodable by ImageIO
+            }
+            if (src.getWidth() <= width) {
+                return Files.readAllBytes(source); // never upscale
+            }
+
+            int targetH = Math.max(1, Math.round((float) src.getHeight() * width / src.getWidth()));
+            java.awt.image.BufferedImage scaled = highQualityScale(src, width, targetH);
+            // Small card/thumbnail sizes: apply a gentle low-pass so sensor grain
+            // reads as smooth instead of noisy. Larger sizes keep full detail.
+            if (width <= 700) {
+                scaled = softSmooth(scaled);
+            }
+
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            if (ext.equals("png")) {
+                javax.imageio.ImageIO.write(scaled, "png", baos);
+            } else {
+                writeJpeg(scaled, baos, 0.92f);
+            }
+            byte[] out = baos.toByteArray();
+
+            Files.createDirectories(cache.getParent());
+            Files.write(cache, out);
+            return out;
+        } catch (Exception e) {
+            // graceful fallback: serve the original if we can still read it
+            try {
+                if (source != null && Files.exists(source)) {
+                    return Files.readAllBytes(source);
+                }
+            } catch (IOException ignored) {
+                // fall through
+            }
+            throw new RuntimeException("Failed to resize image: " + e.getMessage(), e);
+        }
+    }
+
+    /** Progressive (step-halving) downscale for artifact-free quality. */
+    private static java.awt.image.BufferedImage highQualityScale(java.awt.image.BufferedImage img, int targetW, int targetH) {
+        int type = img.getTransparency() == java.awt.Transparency.OPAQUE
+                ? java.awt.image.BufferedImage.TYPE_INT_RGB
+                : java.awt.image.BufferedImage.TYPE_INT_ARGB;
+        java.awt.image.BufferedImage cur = img;
+        int curW = img.getWidth();
+        int curH = img.getHeight();
+        while (curW / 2 >= targetW) {
+            curW /= 2;
+            curH = Math.max(targetH, curH / 2);
+            cur = drawScaled(cur, curW, curH, type);
+        }
+        return drawScaled(cur, targetW, targetH, type);
+    }
+
+    private static java.awt.image.BufferedImage drawScaled(java.awt.image.BufferedImage src, int w, int h, int type) {
+        java.awt.image.BufferedImage out = new java.awt.image.BufferedImage(w, h, type);
+        java.awt.Graphics2D g = out.createGraphics();
+        g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        g.setRenderingHint(java.awt.RenderingHints.KEY_RENDERING, java.awt.RenderingHints.VALUE_RENDER_QUALITY);
+        g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
+        g.drawImage(src, 0, 0, w, h, null);
+        g.dispose();
+        return out;
+    }
+
+    /** Gentle low-pass (cross-shaped kernel) to soften high-frequency grain. */
+    private static java.awt.image.BufferedImage softSmooth(java.awt.image.BufferedImage img) {
+        float[] kernel = {
+            0f,     1f / 8f, 0f,
+            1f / 8f, 4f / 8f, 1f / 8f,
+            0f,     1f / 8f, 0f,
+        };
+        java.awt.image.ConvolveOp op = new java.awt.image.ConvolveOp(
+            new java.awt.image.Kernel(3, 3, kernel),
+            java.awt.image.ConvolveOp.EDGE_NO_OP,
+            null);
+        java.awt.image.BufferedImage out =
+            new java.awt.image.BufferedImage(img.getWidth(), img.getHeight(), img.getType());
+        op.filter(img, out);
+        return out;
+    }
+
+    private static void writeJpeg(java.awt.image.BufferedImage img, java.io.OutputStream os, float quality) throws IOException {
+        javax.imageio.ImageWriter writer = javax.imageio.ImageIO.getImageWritersByFormatName("jpeg").next();
+        javax.imageio.ImageWriteParam params = writer.getDefaultWriteParam();
+        params.setCompressionMode(javax.imageio.ImageWriteParam.MODE_EXPLICIT);
+        params.setCompressionQuality(quality);
+        try (javax.imageio.stream.ImageOutputStream ios = javax.imageio.ImageIO.createImageOutputStream(os)) {
+            writer.setOutput(ios);
+            writer.write(null, new javax.imageio.IIOImage(img, null, null), params);
+        } finally {
+            writer.dispose();
+        }
+    }
+
     public List<Map<String, String>> listFileAssets() {
         try {
             Path root = Paths.get(uploadDir).toAbsolutePath().normalize();
@@ -268,7 +403,7 @@ public class InvestorContentService {
             String original = file.getOriginalFilename() != null ? file.getOriginalFilename() : "document";
             String extension = safeExtension(original);
             if (!DOCUMENT_EXTENSIONS.contains(extension)) {
-                throw new RuntimeException("Invalid document format. Allowed: pdf, doc, docx");
+                throw new RuntimeException("Invalid document format. Allowed: pdf, doc, docx, xlsx, xls");
             }
             if (file.getSize() > MAX_DOCUMENT_SIZE_BYTES) {
                 throw new RuntimeException("File is too large. Max size is 120MB");
@@ -806,6 +941,59 @@ public class InvestorContentService {
                 .orElseThrow(() -> new ResourceNotFoundException("Communication", "id", id));
         entity.setActive(false);
         communicationRepository.save(entity);
+    }
+
+    // ---- Communication categories (JSON file-based) ----
+
+    @Cacheable(value = "investorContent", key = "'communicationCategories'")
+    public CommunicationCategoriesDTO getCommunicationCategories() {
+        return readJson("communication_categories.json", CommunicationCategoriesDTO.class);
+    }
+
+    /**
+     * Saves the category list. A category whose name changed (same id) is also
+     * renamed on every communication, so no news item keeps a stale category.
+     */
+    @Transactional
+    @CacheEvict(value = "investorContent", allEntries = true)
+    public CommunicationCategoriesDTO saveCommunicationCategories(CommunicationCategoriesDTO dto) {
+        List<CommunicationCategoriesDTO.CategoryDTO> cleaned = new ArrayList<>();
+        java.util.Set<String> names = new java.util.HashSet<>();
+        boolean featuredSeen = false;
+        for (CommunicationCategoriesDTO.CategoryDTO c : dto.getCategories() != null ? dto.getCategories() : List.<CommunicationCategoriesDTO.CategoryDTO>of()) {
+            String name = c.getName() != null ? c.getName().trim() : "";
+            if (name.isEmpty()) continue;
+            if (name.length() > 100)
+                throw new BadRequestException("O nome da categoria excede 100 caracteres: " + name);
+            if (!names.add(name.toLowerCase(Locale.ROOT)))
+                throw new BadRequestException("Categoria duplicada: " + name);
+            String id = c.getId() != null && !c.getId().isBlank() ? c.getId() : UUID.randomUUID().toString();
+            // Only one category can be the featured one
+            boolean featured = c.isFeatured() && !featuredSeen;
+            featuredSeen |= featured;
+            cleaned.add(new CommunicationCategoriesDTO.CategoryDTO(id, name, featured));
+        }
+
+        CommunicationCategoriesDTO current = readJson("communication_categories.json", CommunicationCategoriesDTO.class);
+        if (current != null && current.getCategories() != null) {
+            Map<String, String> oldNames = current.getCategories().stream()
+                    .filter(c -> c.getId() != null && c.getName() != null)
+                    .collect(Collectors.toMap(CommunicationCategoriesDTO.CategoryDTO::getId,
+                            CommunicationCategoriesDTO.CategoryDTO::getName, (a, b) -> a));
+            List<CommunicationCategoriesDTO.CategoryDTO> renamed = cleaned.stream()
+                    .filter(c -> oldNames.containsKey(c.getId()) && !oldNames.get(c.getId()).equals(c.getName()))
+                    .collect(Collectors.toList());
+            // Two passes through a temporary name so swapping two names never merges their items
+            for (CommunicationCategoriesDTO.CategoryDTO c : renamed)
+                communicationRepository.renameCategory(oldNames.get(c.getId()), "__rename__" + c.getId());
+            for (CommunicationCategoriesDTO.CategoryDTO c : renamed)
+                communicationRepository.renameCategory("__rename__" + c.getId(), c.getName());
+        }
+
+        dto.setCategories(cleaned);
+        dto.setUpdatedAt(java.time.LocalDate.now().toString());
+        writeJson("communication_categories.json", dto);
+        return dto;
     }
 
     // ---- Events ----
@@ -1349,6 +1537,24 @@ public class InvestorContentService {
         }
     }
 
+    // ---- AG Platform submenu (JSON file-based) ----
+
+    @Cacheable(value = "investorContent", key = "'agPlatform'")
+    public AgPlatformDTO getAgPlatform() {
+        return readJson("ag_platform.json", AgPlatformDTO.class);
+    }
+
+    @CacheEvict(value = "investorContent", key = "'agPlatform'")
+    public AgPlatformDTO saveAgPlatform(AgPlatformDTO dto) {
+        try {
+            dto.setUpdatedAt(java.time.LocalDate.now().toString());
+            writeJson("ag_platform.json", dto);
+            return dto;
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to save ag_platform.json", e);
+        }
+    }
+
     // ---- Who We Are (JSON file-based) ----
 
     @Cacheable(value = "investorContent", key = "'aboutWhoWeAre'")
@@ -1534,6 +1740,44 @@ public class InvestorContentService {
         }
     }
 
+    @Cacheable(value = "investorContent", key = "'macroIndicators'")
+    public MacroIndicatorsDTO getMacroIndicators() {
+        MacroIndicatorsDTO dto = readJson("macro_indicators.json", MacroIndicatorsDTO.class);
+        if (dto == null) {
+            dto = MacroIndicatorsDTO.builder()
+                    .eyebrow("ECONOMIA")
+                    .title("Indicadores Macroeconómicos")
+                    .subtitle("Principais indicadores macroeconómicos de Angola relevantes para o contexto de investimento.")
+                    .source("Fonte: BNA / INE")
+                    .indicators(java.util.List.of(
+                            MacroIndicatorsDTO.MacroIndicatorItemDTO.builder().id("pib")
+                                    .label("Produto Interno Bruto (PIB)").value("4,1").unit("%").change("+0.7 p.p.")
+                                    .trend("up").period("2024").iconKey("pib").accentColor("#164993").active(true).build(),
+                            MacroIndicatorsDTO.MacroIndicatorItemDTO.builder().id("inflacao")
+                                    .label("Taxa de Inflação").value("22,3").unit("%").change("-1.4 p.p.")
+                                    .trend("down").period("2024").iconKey("inflacao").accentColor("#e63c2e").active(true).build(),
+                            MacroIndicatorsDTO.MacroIndicatorItemDTO.builder().id("juro")
+                                    .label("Taxa de Juro (BNA)").value("19,50").unit("%").change("0.00 p.p.")
+                                    .trend("neutral").period("2024").iconKey("juro").accentColor("#6366f1").active(true).build(),
+                            MacroIndicatorsDTO.MacroIndicatorItemDTO.builder().id("cambio")
+                                    .label("Taxa de Câmbio (USD/AOA)").value("828,45").unit("AOA").change("+0.45%")
+                                    .trend("up").period("2024").iconKey("cambio").accentColor("#10b981").active(true).build()))
+                    .build();
+        }
+        return dto;
+    }
+
+    @CacheEvict(value = "investorContent", key = "'macroIndicators'")
+    public MacroIndicatorsDTO saveMacroIndicators(MacroIndicatorsDTO dto) {
+        try {
+            dto.setUpdatedAt(java.time.LocalDate.now().toString());
+            writeJson("macro_indicators.json", dto);
+            return dto;
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to save macro_indicators.json", e);
+        }
+    }
+
     @Cacheable(value = "investorContent", key = "'ceoMessage'")
     public CeoMessageDTO getCeoMessage() {
         return readJson("ceo_message.json", CeoMessageDTO.class);
@@ -1684,5 +1928,92 @@ public class InvestorContentService {
                 .id(e.getId()).auditorName(e.getAuditorName()).contactInfo(e.getContactInfo())
                 .periodFrom(e.getPeriodFrom()).periodTo(e.getPeriodTo()).current(e.isCurrent())
                 .updatedAt(e.getUpdatedAt()).build();
+    }
+
+    // ---- Newsletters ----
+    @Transactional(readOnly = true)
+    @Cacheable(value = "investorContent", key = "'newsletters'")
+    public List<NewsletterDTO> getNewsletters() {
+        return newsletterRepository.findAllByIsPublishedTrueOrderByYearDescPublicationDateDesc()
+                .stream().map(this::toNewsletterDTO).collect(Collectors.toList());
+    }
+
+    public List<NewsletterDTO> getAllNewsletters() {
+        return newsletterRepository.findAllByOrderByYearDescPublicationDateDesc()
+                .stream().map(this::toNewsletterDTO).collect(Collectors.toList());
+    }
+
+    @Transactional(readOnly = true)
+    @Cacheable(value = "investorContent", key = "'newsletter:' + #id")
+    public NewsletterDTO getNewsletterById(Long id) {
+        return newsletterRepository.findById(id)
+                .map(this::toNewsletterDTO)
+                .orElseThrow(() -> new ResourceNotFoundException("Newsletter", "id", id));
+    }
+
+    @Transactional
+    @CacheEvict(value = "investorContent", allEntries = true)
+    public NewsletterDTO createNewsletter(NewsletterDTO dto) {
+        Newsletter entity = Newsletter.builder()
+                .title(dto.getTitle())
+                .description(dto.getDescription())
+                .edition(dto.getEdition())
+                .publicationDate(dto.getPublicationDate())
+                .documentUrl(dto.getDocumentUrl() != null ? dto.getDocumentUrl() : "#")
+                .coverImageUrl(dto.getCoverImageUrl())
+                .year(dto.getYear() != null ? dto.getYear() : java.time.LocalDate.now().getYear())
+                .isPublished(dto.getIsPublished() != null ? dto.getIsPublished() : true)
+                .build();
+        return toNewsletterDTO(newsletterRepository.save(entity));
+    }
+
+    @Transactional
+    @CacheEvict(value = "investorContent", allEntries = true)
+    public NewsletterDTO updateNewsletter(Long id, NewsletterDTO dto) {
+        Newsletter entity = newsletterRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Newsletter", "id", id));
+        if (dto.getTitle() != null && !dto.getTitle().isBlank()) entity.setTitle(dto.getTitle());
+        if (dto.getDescription() != null) entity.setDescription(dto.getDescription());
+        if (dto.getEdition() != null) entity.setEdition(dto.getEdition());
+        if (dto.getPublicationDate() != null) entity.setPublicationDate(dto.getPublicationDate());
+        if (dto.getDocumentUrl() != null && !dto.getDocumentUrl().isBlank()) entity.setDocumentUrl(dto.getDocumentUrl());
+        if (dto.getCoverImageUrl() != null) entity.setCoverImageUrl(dto.getCoverImageUrl());
+        if (dto.getYear() != null) entity.setYear(dto.getYear());
+        if (dto.getIsPublished() != null) entity.setIsPublished(dto.getIsPublished());
+        return toNewsletterDTO(newsletterRepository.save(entity));
+    }
+
+    @Transactional
+    @CacheEvict(value = "investorContent", allEntries = true)
+    public void deleteNewsletter(Long id) {
+        newsletterRepository.deleteById(id);
+    }
+
+    public String uploadNewsletterFile(MultipartFile file, Long id) {
+        try {
+            Path uploadPath = Paths.get(uploadDir, "newsletters", String.valueOf(id));
+            Files.createDirectories(uploadPath);
+            String originalName = file.getOriginalFilename();
+            String filename = (originalName != null ? originalName : "newsletter").replaceAll("[^a-zA-Z0-9._-]", "_");
+            Files.copy(file.getInputStream(), uploadPath.resolve(filename), StandardCopyOption.REPLACE_EXISTING);
+            return baseUrl + "/uploads/newsletters/" + id + "/" + filename;
+        } catch (IOException e) {
+            throw new RuntimeException("Failed to store file: " + e.getMessage(), e);
+        }
+    }
+
+    private NewsletterDTO toNewsletterDTO(Newsletter e) {
+        return NewsletterDTO.builder()
+                .id(e.getId())
+                .title(e.getTitle())
+                .description(e.getDescription())
+                .edition(e.getEdition())
+                .publicationDate(e.getPublicationDate())
+                .documentUrl(e.getDocumentUrl())
+                .coverImageUrl(e.getCoverImageUrl())
+                .year(e.getYear())
+                .isPublished(e.getIsPublished())
+                .createdAt(e.getCreatedAt())
+                .build();
     }
 }

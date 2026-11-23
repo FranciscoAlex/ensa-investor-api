@@ -41,6 +41,11 @@ public class OrganMembersDTO {
         private Boolean competenciasVisible;
         private String competenciasTitle;
         private String competenciasText;
+        // Optional team/group photo shown as a full-width card above the members grid
+        private String teamPhotoUrl;
+        // CSS object-position (e.g. "50% 30%") chosen in the CT crop popup so the
+        // photo is framed correctly instead of being cut awkwardly on the frontend
+        private String teamPhotoPosition;
         private List<OrganMemberDTO> members;
     }
 

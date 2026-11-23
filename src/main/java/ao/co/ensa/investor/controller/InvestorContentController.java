@@ -45,6 +45,19 @@ public class InvestorContentController {
         return ResponseEntity.noContent().build();
     }
 
+    @GetMapping("/media-assets/resize")
+    @Operation(summary = "Get a downscaled image", description = "Returns a cached, resized version of an uploaded image for lightweight display on cards/thumbnails.")
+    public ResponseEntity<byte[]> resizeImage(
+            @RequestParam("path") String path,
+            @RequestParam(value = "w", defaultValue = "600") int w) {
+        byte[] data = investorContentService.getResizedImage(path, w);
+        MediaType type = path.toLowerCase().endsWith(".png") ? MediaType.IMAGE_PNG : MediaType.IMAGE_JPEG;
+        return ResponseEntity.ok()
+                .contentType(type)
+                .cacheControl(org.springframework.http.CacheControl.maxAge(30, java.util.concurrent.TimeUnit.DAYS).cachePublic())
+                .body(data);
+    }
+
     @GetMapping("/media-assets/files")
     @Operation(summary = "List reusable file assets", description = "Lists all uploaded document files (pdf/doc/docx) available under /uploads for reuse in editors.")
     public ResponseEntity<List<java.util.Map<String, String>>> listFileAssets() {
@@ -288,6 +301,18 @@ public class InvestorContentController {
     public ResponseEntity<Void> deleteCommunication(@PathVariable Long id) {
         investorContentService.deleteCommunication(id);
         return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/communication-categories")
+    @Operation(summary = "Get communication categories", description = "Ordered category list for /comunicados; the featured one is shown in its own colour.")
+    public ResponseEntity<CommunicationCategoriesDTO> getCommunicationCategories() {
+        return ResponseEntity.ok(investorContentService.getCommunicationCategories());
+    }
+
+    @PutMapping("/communication-categories")
+    @Operation(summary = "Update communication categories", description = "Saves the category list; renamed categories are renamed on their communications too.")
+    public ResponseEntity<CommunicationCategoriesDTO> updateCommunicationCategories(@RequestBody CommunicationCategoriesDTO dto) {
+        return ResponseEntity.ok(investorContentService.saveCommunicationCategories(dto));
     }
 
     @PostMapping(value = "/communications/{id}/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -581,6 +606,19 @@ public class InvestorContentController {
         return ResponseEntity.ok(investorContentService.saveCardVisuals(dto));
     }
 
+    // ---- AG Platform submenu ----
+    @GetMapping("/ag-platform")
+    @Operation(summary = "Get AG platform submenu config", description = "Returns the URL and visibility of the 'Plataforma de Gestão da AG' submenu.")
+    public ResponseEntity<AgPlatformDTO> getAgPlatform() {
+        return ResponseEntity.ok(investorContentService.getAgPlatform());
+    }
+
+    @PutMapping("/ag-platform")
+    @Operation(summary = "Update AG platform submenu config", description = "Saves the AG platform submenu URL/visibility and evicts cache.")
+    public ResponseEntity<AgPlatformDTO> updateAgPlatform(@RequestBody AgPlatformDTO dto) {
+        return ResponseEntity.ok(investorContentService.saveAgPlatform(dto));
+    }
+
     // ---- Plano Estratégico ----
     @GetMapping("/plano-estrategico")
     @Operation(summary = "Get Plano Estratégico content", description = "Returns editable content for route /ensa/plano-estrategico.")
@@ -631,6 +669,19 @@ public class InvestorContentController {
     @Operation(summary = "Update financial dashboard content", description = "Updates editable content for route /dashboard-financeiro.")
     public ResponseEntity<FinancialDashboardDTO> updateFinancialDashboard(@RequestBody FinancialDashboardDTO dto) {
         return ResponseEntity.ok(investorContentService.saveFinancialDashboard(dto));
+    }
+
+    // ---- Macroeconomic Indicators (home page section) ----
+    @GetMapping("/macroeconomic-indicators")
+    @Operation(summary = "Get macroeconomic indicators", description = "Returns the macroeconomic indicators section (PIB, Inflação, Taxa de Juro, Taxa de Câmbio, etc.) shown on the home page.")
+    public ResponseEntity<MacroIndicatorsDTO> getMacroIndicators() {
+        return ResponseEntity.ok(investorContentService.getMacroIndicators());
+    }
+
+    @PutMapping("/macroeconomic-indicators")
+    @Operation(summary = "Update macroeconomic indicators", description = "Updates the macroeconomic indicators section shown on the home page.")
+    public ResponseEntity<MacroIndicatorsDTO> updateMacroIndicators(@RequestBody MacroIndicatorsDTO dto) {
+        return ResponseEntity.ok(investorContentService.saveMacroIndicators(dto));
     }
 
     // ---- Participadas (JSON file-based) ----
