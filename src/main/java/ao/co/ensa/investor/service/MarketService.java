@@ -47,12 +47,12 @@ public class MarketService {
             "https://www.bodiva.ao/website/api/GetAllDaillyTradeAmountVariation_no.php?securityCode=ENSAAAAA&timeline=0";
 
     private final RestTemplate restTemplate;
-    private final HttpClient liveHttp;             // BNA + Yahoo: plain client (Spring's request wrapper gets BNA's error page)
+    private final HttpClient liveHttp;             // BNA + CNBC: plain client (Spring's request wrapper gets BNA's error page)
     private final ContentBlockRepository contentBlockRepository;
     private final CacheManager cacheManager;
     private final ObjectMapper mapper = new ObjectMapper();
 
-    /** Market-data service (Railway) that collects the sources on a schedule. Empty = collect straight from the sources. */
+    /** External market-data service that collects the sources on a schedule. Empty = collect straight from the sources. */
     @Value("${MARKET_DATA_URL:}")
     private String marketDataUrl;
     @Value("${MARKET_DATA_KEY:}")
@@ -172,7 +172,9 @@ public class MarketService {
             "https://www.bna.ao/service/rest/taxas/get/taxa/referencia?moeda=%s&tipocambio=b";
     private static final String BNA_SEARCH_URL = "https://www.bna.ao/service/rest/generic/sharepoint/v2/search";
     private static final String BODIVA_SUMMARY_URL = "https://www.bodiva.ao/website/api/GetAllMarketSummary_no.php";
-    private static final String YAHOO_BRENT_URL = "https://query1.finance.yahoo.com/v8/finance/chart/BZ=F?range=5d&interval=1d";
+    /** ICE Brent Crude front-month future (@LCO.1), CNBC public quote service (Yahoo answers 429 to servers). */
+    private static final String CNBC_BRENT_URL =
+            "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=%40LCO.1&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1";
     private static final String BROWSER_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36";
     private static final String RATES_BLOCK_KEY = "live_market_rates";
@@ -180,7 +182,7 @@ public class MarketService {
     /**
      * Real values for the indicators bar, all fetched here (the site only calls this API):
      * USD/AOA and EUR/AOA (BNA reference rate, selling), Taxa BNA (BNA), Acções ENSA and the day's traded
-     * volume (BODIVA market summary) and Brent (ICE future, Yahoo Finance). The last good value of each is kept in
+     * volume (BODIVA market summary) and Brent (ICE future, CNBC quote service). The last good value of each is kept in
      * content_blocks ({@value #RATES_BLOCK_KEY}): when a source is down its last real value is shown with its
      * date — never a value from another provider or a typed one. Cached 10 min with the BODIVA data.
      */
@@ -254,7 +256,7 @@ public class MarketService {
         addRemembered(items, history, "ENSA");
         addRemembered(items, history, "BODIVA_VOLUME");
 
-        // Brent (front-month future, quoted during the trading day)
+        // Brent (ICE front-month future, CNBC, quoted during the trading day)
         Map<String, Object> brent = fetchBrent();
         if (brent != null) changed |= remember(history, "BRENT", brent);
         addRemembered(items, history, "BRENT");
@@ -323,25 +325,25 @@ public class MarketService {
         }
     }
 
-    /** Brent (ICE front-month future BZ=F via Yahoo Finance, USD/barrel): last price and change vs the previous settlement. */
+    /** Brent (ICE Brent Crude front-month future @LCO.1 via the CNBC quote service, USD/barrel): last price and % change. */
     private Map<String, Object> fetchBrent() {
         try {
-            // FRED is unreachable from the app server's network; Yahoo's chart API answers without a key
-            Map<?, ?> chart = mapper.readValue(send(YAHOO_BRENT_URL, null, "https://finance.yahoo.com/"), Map.class);
-            Map<?, ?> result = (Map<?, ?>) ((List<?>) ((Map<?, ?>) chart.get("chart")).get("result")).get(0);
-            Map<?, ?> meta = (Map<?, ?>) result.get("meta");
-            if (!(meta.get("regularMarketPrice") instanceof Number price) || !(meta.get("regularMarketTime") instanceof Number time)) return null;
-            Double change = meta.get("regularMarketChangePercent") instanceof Number c ? round(c.doubleValue(), 2) : null;
-            if (change == null) {
-                // daily closes have gaps (null): compare with the last close before the current one
-                List<?> closes = (List<?>) ((Map<?, ?>) ((List<?>) ((Map<?, ?>) result.get("indicators")).get("quote")).get(0)).get("close");
-                List<Double> real = closes.stream().filter(Number.class::isInstance).map(n -> ((Number) n).doubleValue()).toList();
-                if (real.size() > 1) change = pctChange(price.doubleValue(), real.get(real.size() - 2));
+            Map<?, ?> body = mapper.readValue(send(CNBC_BRENT_URL, null, "https://www.cnbc.com/"), Map.class);
+            Map<?, ?> q = (Map<?, ?>) ((List<?>) ((Map<?, ?>) body.get("FormattedQuoteResult")).get("FormattedQuote")).get(0);
+            double price = Double.parseDouble(String.valueOf(q.get("last")).replace(",", ""));
+            Double change = null;
+            try {
+                change = round(Double.parseDouble(String.valueOf(q.get("change_pct")).replaceAll("[+%\\s]", "")), 2);
+            } catch (NumberFormatException e) {
+                try {
+                    change = pctChange(price, Double.parseDouble(String.valueOf(q.get("previous_day_closing")).replace(",", "")));
+                } catch (NumberFormatException ignored) { }
             }
-            String date = Instant.ofEpochSecond(time.longValue()).atZone(ZoneOffset.UTC).toLocalDate().toString();
-            return item("brent", "Petróleo Brent", round(price.doubleValue(), 2), "USD", date, change, "%");
+            String t = String.valueOf(q.get("last_time"));
+            String date = t.matches("^\\d{4}-\\d{2}-\\d{2}.*") ? t.substring(0, 10) : Instant.now().atZone(ZoneOffset.UTC).toLocalDate().toString();
+            return item("brent", "Petróleo Brent", round(price, 2), "USD", date, change, "%");
         } catch (Exception e) {
-            log.warn("Brent (Yahoo) unavailable: {}", e.getMessage());
+            log.warn("Brent (CNBC) unavailable: {}", e.getMessage());
             return null;
         }
     }
