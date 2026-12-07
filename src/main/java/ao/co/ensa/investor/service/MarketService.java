@@ -5,7 +5,11 @@ import ao.co.ensa.investor.repository.ContentBlockRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.Cacheable;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -45,11 +49,22 @@ public class MarketService {
     private final RestTemplate restTemplate;
     private final HttpClient liveHttp;             // BNA + Yahoo: plain client (Spring's request wrapper gets BNA's error page)
     private final ContentBlockRepository contentBlockRepository;
+    private final CacheManager cacheManager;
     private final ObjectMapper mapper = new ObjectMapper();
 
-    public MarketService(ContentBlockRepository contentBlockRepository) {
+    /** Market-data service (Railway) that collects the sources on a schedule. Empty = collect straight from the sources. */
+    @Value("${MARKET_DATA_URL:}")
+    private String marketDataUrl;
+    @Value("${MARKET_DATA_KEY:}")
+    private String marketDataKey;
+
+    private static final String MARKET_INDICATORS_KEY = "market_indicators";
+    private static final String MARKET_TRADES_KEY = "market_ensa_trades";
+
+    public MarketService(ContentBlockRepository contentBlockRepository, CacheManager cacheManager) {
         this.restTemplate = createInsecureRestTemplate();
         this.contentBlockRepository = contentBlockRepository;
+        this.cacheManager = cacheManager;
         // HTTP/1.1: BNA's gateway resets HTTP/2 streams from the Java client
         this.liveHttp = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(6)).build();
     }
@@ -82,13 +97,73 @@ public class MarketService {
     }
 
     /**
-     * Fetches ENSA daily trade data from BODIVA.
-     * Result is cached in Redis for 10 minutes under the "bodivaMarket" cache.
+     * ENSA trade history (BODIVA) for the site's chart and "Indicadores Chave". Served from the portal database,
+     * which {@link #syncMarketData()} refreshes every 10 minutes; a visitor request never calls BODIVA.
      */
     @Cacheable(value = "bodivaMarket", key = "'ensa-trades'")
     public Object fetchBodivaTradeData() {
-        log.info("Fetching fresh BODIVA trade data from upstream API");
-        return restTemplate.getForObject(BODIVA_URL, Object.class);
+        String data = readBlock(MARKET_TRADES_KEY);
+        if (data == null) { syncMarketData(); data = readBlock(MARKET_TRADES_KEY); }   // first start only
+        if (data == null) throw new IllegalStateException("ENSA trade data not available yet");
+        try {
+            return mapper.readValue(data, Object.class);
+        } catch (Exception e) {
+            throw new IllegalStateException("Stored ENSA trade data is unreadable", e);
+        }
+    }
+
+    // ---- Scheduled sync: sources -> portal database ----
+
+    /**
+     * Every 10 minutes: bring the market data into the portal database. With MARKET_DATA_URL set, it comes from the
+     * market-data service (which collects BNA, BODIVA and Brent on its own schedule); without it, straight from the
+     * sources. A failed sync keeps the data already stored, so the site always has the last real values.
+     */
+    @Scheduled(fixedDelayString = "${MARKET_SYNC_MS:600000}", initialDelay = 20000)
+    public synchronized void syncMarketData() {
+        boolean viaService = marketDataUrl != null && !marketDataUrl.isBlank();
+        try {
+            String indicators = viaService ? getFromService("/v1/indicators") : mapper.writeValueAsString(collectFromSources());
+            Map<?, ?> parsed = mapper.readValue(indicators, Map.class);
+            if (parsed.get("items") instanceof List<?> items && !items.isEmpty()) writeBlock(MARKET_INDICATORS_KEY, indicators);
+        } catch (Exception e) {
+            log.warn("Market indicators sync failed ({}): {}", viaService ? "service" : "sources", e.getMessage());
+        }
+        try {
+            String trades = viaService ? getFromService("/v1/bodiva/ensa-trades")
+                    : restTemplate.exchange(BODIVA_URL, HttpMethod.GET, new HttpEntity<>(browserHeaders("https://www.bodiva.ao/")), String.class).getBody();
+            if (trades != null && !mapper.readValue(trades, List.class).isEmpty()) writeBlock(MARKET_TRADES_KEY, trades);
+        } catch (Exception e) {
+            log.warn("ENSA trade data sync failed ({}): {}", viaService ? "service" : "BODIVA", e.getMessage());
+        }
+        Cache cache = cacheManager.getCache("bodivaMarket");
+        if (cache != null) cache.clear();
+    }
+
+    private String getFromService(String path) throws Exception {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(marketDataUrl.replaceAll("/+$", "") + path))
+                .timeout(Duration.ofSeconds(60)).header("X-API-Key", marketDataKey == null ? "" : marketDataKey)
+                .header("Accept", "application/json").GET().build();
+        HttpResponse<String> r = liveHttp.send(req, HttpResponse.BodyHandlers.ofString());
+        if (r.statusCode() != 200) throw new IllegalStateException("HTTP " + r.statusCode());
+        return r.body();
+    }
+
+    private String readBlock(String key) {
+        try {
+            return contentBlockRepository.findByBlockKey(key).map(ContentBlock::getData).orElse(null);
+        } catch (Exception e) {
+            log.warn("Could not read {}: {}", key, e.getMessage());
+            return null;
+        }
+    }
+
+    private void writeBlock(String key, String json) {
+        ContentBlock block = contentBlockRepository.findByBlockKey(key).orElseGet(ContentBlock::new);
+        block.setBlockKey(key);
+        block.setData(json);
+        block.setUpdatedAt(LocalDateTime.now());
+        contentBlockRepository.save(block);
     }
 
     // ---- Live indicators for the site's indicators bar ----
@@ -111,6 +186,22 @@ public class MarketService {
      */
     @Cacheable(value = "bodivaMarket", key = "'live-indicators'")
     public Map<String, Object> fetchLiveIndicators() {
+        String data = readBlock(MARKET_INDICATORS_KEY);
+        if (data == null) { syncMarketData(); data = readBlock(MARKET_INDICATORS_KEY); }   // first start only
+        if (data != null) {
+            try {
+                return mapper.readValue(data, new TypeReference<LinkedHashMap<String, Object>>() {});
+            } catch (Exception e) {
+                log.warn("Stored market indicators unreadable: {}", e.getMessage());
+            }
+        }
+        Map<String, Object> empty = new LinkedHashMap<>();
+        empty.put("items", List.of());
+        return empty;
+    }
+
+    /** Direct collection from the sources (used only when no market-data service is configured). */
+    private Map<String, Object> collectFromSources() {
         Map<String, Object> history = readRateHistory();
         boolean changed = false;
         List<Map<String, Object>> items = new ArrayList<>();
@@ -145,6 +236,14 @@ public class MarketService {
                 if ("ENSAAAAA".equals(m.get("SYMBOL"))) {
                     changed |= remember(history, "ENSA", item("ensa", "Acções ENSA", num(m.get("CLOSE_PRICE")), "Kz",
                             m.get("TRANS_DATE"), round(num(m.get("CHANGE_PRICE")), 2), "%"));
+                    Map<String, Object> ensaDay = new LinkedHashMap<>();   // ENSA's figures for the session ("Indicadores Chave")
+                    ensaDay.put("date", String.valueOf(m.get("TRANS_DATE")));
+                    ensaDay.put("close", num(m.get("CLOSE_PRICE")));
+                    ensaDay.put("change", round(num(m.get("CHANGE_PRICE")), 2));
+                    ensaDay.put("tradesCount", Math.round(num(m.get("TRADES_COUNT"))));
+                    ensaDay.put("quantity", num(m.get("TURNOVER")));
+                    ensaDay.put("amount", num(m.get("TURNOVER_VALUE")));
+                    changed |= remember(history, "ENSA_DAY", ensaDay);
                 }
             }
             if (volume > 0) {
@@ -164,6 +263,7 @@ public class MarketService {
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("items", items);
+        result.put("ensaDay", history.get("ENSA_DAY"));
         result.put("fetchedAt", OffsetDateTime.now(ZoneOffset.UTC).toString());
         return result;
     }
