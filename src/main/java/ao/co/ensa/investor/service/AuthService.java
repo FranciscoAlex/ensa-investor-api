@@ -8,7 +8,10 @@ import ao.co.ensa.investor.model.entity.User;
 import ao.co.ensa.investor.model.enums.RoleType;
 import ao.co.ensa.investor.repository.RoleRepository;
 import ao.co.ensa.investor.repository.UserRepository;
+import ao.co.ensa.investor.exception.TooManyLoginAttemptsException;
+import ao.co.ensa.investor.security.AuditLog;
 import ao.co.ensa.investor.security.JwtTokenProvider;
+import ao.co.ensa.investor.security.LoginAttemptService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -42,17 +45,37 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenProvider tokenProvider;
     private final EmailService emailService;
+    private final LoginAttemptService loginAttemptService;
+    private final AuditLog auditLog;
 
     /**
-     * Authenticate user and return JWT tokens
+     * Authenticate user and return JWT tokens.
+     * Temporary lockout after repeated failures (LoginAttemptService); every attempt is written to the audit log.
      */
-    public JwtAuthResponse login(LoginRequest loginRequest) {
-        Authentication authentication = authenticationManager.authenticate(
-            new UsernamePasswordAuthenticationToken(
-                loginRequest.getUsernameOrEmail(),
-                loginRequest.getPassword()
-            )
-        );
+    public JwtAuthResponse login(LoginRequest loginRequest, String clientIp) {
+        String account = loginRequest.getUsernameOrEmail();
+
+        long lockedMs = loginAttemptService.lockedForMs(account, clientIp);
+        if (lockedMs > 0) {
+            auditLog.event("LOGIN_LOCKED", account, clientIp, "retryAfterSec=" + (lockedMs / 1000));
+            throw new TooManyLoginAttemptsException(lockedMs / 1000);
+        }
+
+        Authentication authentication;
+        try {
+            authentication = authenticationManager.authenticate(
+                new UsernamePasswordAuthenticationToken(account, loginRequest.getPassword())
+            );
+        } catch (org.springframework.security.core.AuthenticationException e) {
+            // Only a wrong user/password counts towards the lockout; a server-side failure (e.g. database down) does not.
+            boolean nowLocked = e instanceof org.springframework.security.authentication.BadCredentialsException
+                && loginAttemptService.recordFailure(account, clientIp);
+            auditLog.event("LOGIN_FAILED", account, clientIp,
+                "reason=" + e.getClass().getSimpleName() + (nowLocked ? " locked=15min" : ""));
+            throw e;
+        }
+        loginAttemptService.recordSuccess(account);
+        auditLog.event("LOGIN_OK", account, clientIp, "");
 
         SecurityContextHolder.getContext().setAuthentication(authentication);
 

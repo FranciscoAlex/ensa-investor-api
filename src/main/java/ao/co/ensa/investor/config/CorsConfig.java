@@ -15,15 +15,9 @@ import java.util.Set;
 @Configuration
 public class CorsConfig {
 
+    /** Always allowed: the ENSA domains (HTTPS only). Everything else must be listed in CORS_ORIGINS. */
     private static final List<String> SAFE_DEFAULT_ORIGIN_PATTERNS = List.of(
-        "https://*.ensa.co.ao",
-        "https://*.railway.app",
-        "http://localhost:3000",
-        "http://localhost:4173",
-        "http://localhost:4200",
-        "http://127.0.0.1:3000",
-        "http://127.0.0.1:4173",
-        "http://127.0.0.1:4200"
+        "https://*.ensa.co.ao"
     );
 
     @Value("${app.cors.allowed-origins}")
@@ -38,7 +32,8 @@ public class CorsConfig {
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuration = new CorsConfiguration();
-        configuration.setAllowedOriginPatterns(List.of("*"));
+        // Only the listed origins (app.cors.allowed-origins = CORS_ORIGINS, plus *.ensa.co.ao); never "*".
+        configuration.setAllowedOriginPatterns(buildAllowedOriginPatterns());
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("*"));
         configuration.setExposedHeaders(List.of("Authorization", "Content-Type", "X-Total-Count"));

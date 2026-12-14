@@ -36,6 +36,9 @@ spring:
 
 app:
   frontend-url: ${APP_FRONTEND_URL:http://localhost:3000}
+  cors:
+    # Development only: the site and the admin panel running locally.
+    allowed-origins: ${CORS_ORIGINS:http://localhost:3000,http://localhost:3001,http://localhost:4173,http://localhost:4200,http://127.0.0.1:3000,http://127.0.0.1:3001}
 
 logging:
   level:

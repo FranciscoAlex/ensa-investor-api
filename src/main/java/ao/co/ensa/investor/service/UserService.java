@@ -5,6 +5,7 @@ import ao.co.ensa.investor.exception.ResourceNotFoundException;
 import ao.co.ensa.investor.model.entity.Role;
 import ao.co.ensa.investor.model.enums.RoleType;
 import ao.co.ensa.investor.repository.RoleRepository;
+import ao.co.ensa.investor.util.PasswordPolicy;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import ao.co.ensa.investor.model.dto.UserDTO;
 import ao.co.ensa.investor.model.entity.User;
@@ -76,7 +77,7 @@ public class UserService {
     }
     private static boolean isBlank(String s) { return s == null || s.trim().isEmpty(); }
     private static void checkPassword(String p) {
-        if (p == null || p.length() < 10) throw new BadRequestException("A palavra-passe deve ter pelo menos 10 caracteres.");
+        if (!PasswordPolicy.isValid(p)) throw new BadRequestException(PasswordPolicy.MESSAGE);
     }
 
     @Transactional(readOnly = true)

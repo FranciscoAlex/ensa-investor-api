@@ -1,5 +1,6 @@
 package ao.co.ensa.investor.service;
 
+import ao.co.ensa.investor.util.BackupCrypto;
 import ao.co.ensa.investor.model.entity.DatabaseBackupRecord;
 import ao.co.ensa.investor.repository.DatabaseBackupRecordRepository;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -82,6 +83,7 @@ public class DatabaseBackupService {
     private final DatabaseBackupRecordRepository backupRecordRepository;
     private final DataSource dataSource;
     private final EntityManagerFactory entityManagerFactory;
+    private final BackupCrypto backupCrypto;
 
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -133,7 +135,7 @@ public class DatabaseBackupService {
             }
 
             try (Writer w = new BufferedWriter(new OutputStreamWriter(
-                    new GZIPOutputStream(Files.newOutputStream(tmpFile)), StandardCharsets.UTF_8))) {
+                    new GZIPOutputStream(backupCrypto.wrapOutput(Files.newOutputStream(tmpFile))), StandardCharsets.UTF_8))) {
                 ObjectNode header = mapper.createObjectNode();
                 header.put("ensadump", 2);
                 header.put("dialect", dialect);
@@ -154,10 +156,19 @@ public class DatabaseBackupService {
             throw e;
         }
 
+        // Read the whole file back (decrypting it when encrypted): a backup that cannot be read is never kept.
+        try {
+            verifyReadable(tmpFile);
+        } catch (IOException | RuntimeException e) {
+            try { Files.deleteIfExists(tmpFile); } catch (IOException ignored) { }
+            throw new IOException("Backup could not be read back — not kept: " + e.getMessage(), e);
+        }
+
         // Only a validated dump is moved into place and recorded.
         Files.move(tmpFile, outFile, StandardCopyOption.REPLACE_EXISTING);
         long size = Files.size(outFile);
-        log.info("[Backup] Dumped {} tables / {} rows → {} ({} bytes)", tableCount, rowCount, filename, size);
+        log.info("[Backup] Dumped {} tables / {} rows → {} ({} bytes, {})", tableCount, rowCount, filename, size,
+                backupCrypto.isEnabled() ? "encrypted AES-256-GCM" : "NOT encrypted");
 
         DatabaseBackupRecord record = DatabaseBackupRecord.builder()
                 .filename(filename)
@@ -231,7 +242,7 @@ public class DatabaseBackupService {
 
         try (Connection con = dataSource.getConnection();
              BufferedReader reader = new BufferedReader(new InputStreamReader(
-                     new GZIPInputStream(Files.newInputStream(backupFile)), StandardCharsets.UTF_8))) {
+                     new GZIPInputStream(backupCrypto.openInput(backupFile)), StandardCharsets.UTF_8))) {
 
             String dialect = detectDialect(con);
 
@@ -578,6 +589,19 @@ public class DatabaseBackupService {
             }
         } catch (IOException e) {
             log.warn("[Backup] Failed to prune old backups", e);
+        }
+    }
+
+    /** Decrypts (when encrypted) and decompresses the whole file; checks the dump header. */
+    private void verifyReadable(Path file) throws IOException {
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                new GZIPInputStream(backupCrypto.openInput(file)), StandardCharsets.UTF_8))) {
+            String header = r.readLine();
+            if (header == null || mapper.readTree(header).path("ensadump").asInt(0) != 2) {
+                throw new IOException("Unrecognized backup header.");
+            }
+            char[] buf = new char[8192];
+            while (r.read(buf) != -1) { /* read to the end: checks the gzip stream and the encryption tag */ }
         }
     }
 

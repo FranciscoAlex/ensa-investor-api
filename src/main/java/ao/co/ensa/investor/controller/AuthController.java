@@ -1,7 +1,9 @@
 package ao.co.ensa.investor.controller;
 
 import ao.co.ensa.investor.model.dto.*;
+import ao.co.ensa.investor.security.AuditLog;
 import ao.co.ensa.investor.service.AuthService;
+import jakarta.servlet.http.HttpServletRequest;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -27,8 +29,9 @@ public class AuthController {
 
     @PostMapping("/login")
     @Operation(summary = "Login", description = "Authenticate with username/email and password. Returns JWT tokens.")
-    public ResponseEntity<JwtAuthResponse> login(@Valid @RequestBody LoginRequest loginRequest) {
-        JwtAuthResponse response = authService.login(loginRequest);
+    public ResponseEntity<JwtAuthResponse> login(@Valid @RequestBody LoginRequest loginRequest,
+                                                 HttpServletRequest request) {
+        JwtAuthResponse response = authService.login(loginRequest, AuditLog.clientIp(request));
         return ResponseEntity.ok(response);
     }
 

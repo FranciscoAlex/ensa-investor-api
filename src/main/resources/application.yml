@@ -105,7 +105,8 @@ app:
 
   # CORS
   cors:
-    allowed-origins: ${CORS_ORIGINS:https://portaldoaccionista.ensa.co.ao,https://www.portaldoaccionista.ensa.co.ao,https://investorensa.up.railway.app,https://investidor.ensa.co.ao,https://www.ensa.co.ao,https://*.railway.app,http://localhost:3000,http://localhost:3001,http://localhost:4173,http://localhost:4200,https://105.174.38.174}
+    # Browser origins allowed to call the API (comma-separated). Local development origins live in application-dev.yml.
+    allowed-origins: ${CORS_ORIGINS:https://portaldoaccionista.ensa.co.ao,https://www.portaldoaccionista.ensa.co.ao,https://investidor.ensa.co.ao,https://www.ensa.co.ao,https://105.174.38.174,http://105.174.38.174}
     allowed-methods: GET,POST,PUT,PATCH,DELETE,OPTIONS
     allowed-headers: "*"
     max-age: 3600

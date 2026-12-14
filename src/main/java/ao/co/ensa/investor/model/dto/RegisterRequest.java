@@ -1,5 +1,7 @@
 package ao.co.ensa.investor.model.dto;
 
+import ao.co.ensa.investor.util.PasswordPolicy;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -27,7 +29,7 @@ public class RegisterRequest {
     private String email;
 
     @NotBlank(message = "Password is required")
-    @Size(min = 8, max = 100, message = "Password must be between 8 and 100 characters")
+    @Pattern(regexp = PasswordPolicy.REGEX, message = PasswordPolicy.MESSAGE)   // new passwords only; login is not affected
     private String password;
 
     @Size(max = 20, message = "Phone number max 20 characters")
