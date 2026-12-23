@@ -486,9 +486,10 @@ public class InvestorContentController {
 
     // ---- Organogram ----
     @GetMapping("/organogram")
-    @Operation(summary = "Get organogram", description = "Returns the full ENSA organisational hierarchy loaded from organograma.json. Edit that file to update the structure without DB changes.")
-    public ResponseEntity<OrganigramDTO> getOrganogram() {
-        return ResponseEntity.ok(investorContentService.getOrganogram());
+    @Operation(summary = "Get organogram", description = "Returns the full ENSA organisational hierarchy loaded from organograma.json. Edit that file to update the structure without DB changes. Use photos=false for a light version without the embedded photos (public site); the CT must load the full version because it saves the whole object back.")
+    public ResponseEntity<OrganigramDTO> getOrganogram(@RequestParam(defaultValue = "true") boolean photos) {
+        OrganigramDTO organogram = investorContentService.getOrganogram();
+        return ResponseEntity.ok(photos ? organogram : organogram.withoutPhotos());
     }
 
     @PutMapping("/organogram")

@@ -5,7 +5,7 @@ import lombok.*;
 import java.util.List;
 
 @Data
-@Builder
+@Builder(toBuilder = true)
 @NoArgsConstructor
 @AllArgsConstructor
 public class OrganigramDTO {
@@ -14,6 +14,17 @@ public class OrganigramDTO {
     private SettingsDTO settings;
     private List<TopNodeDTO> topNodes;
     private List<DirectorDTO> directors;
+
+    /**
+     * Copy without the directors' photos (embedded images, over 1 MB in total).
+     * Returns a new object: this one may be shared by the cache and is what the CT saves back.
+     */
+    public OrganigramDTO withoutPhotos() {
+        if (directors == null) return this;
+        return toBuilder()
+                .directors(directors.stream().map(d -> d.toBuilder().photoUrl(null).build()).toList())
+                .build();
+    }
 
     @Data
     @Builder
@@ -48,7 +59,7 @@ public class OrganigramDTO {
     }
 
     @Data
-    @Builder
+    @Builder(toBuilder = true)
     @NoArgsConstructor
     @AllArgsConstructor
     public static class DirectorDTO {
